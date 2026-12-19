@@ -54,16 +54,44 @@ Validate the restrictions without network/database access:
 .venv/bin/python backend/manage.py test stocks.test_api_security --noinput
 ```
 
+# Home and industry ranking snapshots
+
+From the backend directory, apply the migration before starting the updated API
+and daily refresh worker. Seed snapshots once from a known good market dataset
+while the daily import is idle.
+
+```sh
+python manage.py migrate stocks
+python manage.py publish_market_snapshots
+```
+
+The second command uses existing prices and indicators and makes no vendor calls.
+If the import is incomplete, wait for a successful `run_daily_market_refresh`
+instead. Deploy the updated command to the scheduled worker as well as the API.
+Run the standalone publisher again to include company edits before the next refresh.
+
+The API serves `/stocks/snapshots/home/` and
+`/stocks/snapshots/industry-ranking/?months=3&country=India` under the usual
+stock origin and rate limits. Omit country for all markets. A missing snapshot
+returns 404 so the frontend can use the original endpoints during rollout.
+The browser revalidates each response with its content ETag. The market date is
+in `as_of_date` and publication time is in the `X-Market-Published-At` header.
+
+A failed import or publication leaves the previous snapshots intact. Check
+the worker logs, correct the failure and rerun the daily job. Publication
+requires current company prices, at least one RS score and a nonempty
+three-month global ranking. A narrower filter can legitimately have no rows.
+
 # Split-adjusted price backfill
 
 `run_daily_market_refresh` now runs raw-price loading, split-history refresh and
-split-adjusted price rebuilding, technical indicators, then cache clearing.
+split-adjusted price rebuilding, technical indicators, snapshot publication and cache clearing.
 Deploy this change to your daily refresh service; running `update_prices_eodhd`
 alone still updates only raw prices. Configure `EODHD_API_KEY` (or `--api-token`).
 The split step fetches history once per stored ticker and rebuilds its adjusted
 history, so allow additional API quota and runtime. A split-step failure stops
 the remaining pipeline; completed ticker updates remain committed for retry.
-`--dry-run` previews both price steps and skips indicator/cache writes.
+`--dry-run` previews both price steps and skips indicator, snapshot and cache writes.
 
 Stored tickers ending in `.FOREX` (including spot-metal pairs such as
 `XAGUSD.FOREX`) bypass the corporate split API and receive factor-1 adjusted

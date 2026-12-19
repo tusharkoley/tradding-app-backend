@@ -144,3 +144,11 @@ class StockApiRateWindow(models.Model):
     client_key = models.CharField(max_length=64, primary_key=True)
     requests = models.JSONField(default=list)
     updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+
+class MarketSnapshot(models.Model):
+    key = models.CharField(max_length=150, primary_key=True)
+    as_of_date = models.DateField()
+    published_at = models.DateTimeField()
+    etag = models.CharField(max_length=66)
+    body = models.TextField()

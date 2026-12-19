@@ -10,6 +10,7 @@ from .serializers import CompanySerializer, PriceSerilizer, CompanyListSerialize
 from rest_framework import generics
 
 from rest_framework.decorators import api_view
+from .rankings import ALLOWED_MONTHS, price_pairs, ranking_payload
 from rest_framework.decorators import permission_classes
 from rest_framework.response import Response
 from rest_framework.reverse import reverse
@@ -107,7 +108,7 @@ class PriceLatestList(APIView):
     def get(self, request, format=None):
         cache_key = "stocks:prices:latest:v2"
         cached_payload = cache.get(cache_key)
-        if cached_payload is not None:
+        if cached_payload:
             return Response(cached_payload)
 
         if connection.vendor == "postgresql":
@@ -127,7 +128,8 @@ class PriceLatestList(APIView):
             ).order_by('ticker').values('ticker', 'date', 'close')
 
         payload = list(latest_prices)
-        cache.set(cache_key, payload, EOD_CACHE_TTL_SECONDS)
+        if payload:
+            cache.set(cache_key, payload, EOD_CACHE_TTL_SECONDS)
         return Response(payload)
 
 
@@ -201,23 +203,9 @@ class IndustryPerformanceRanking(APIView):
     - country: optional country name to filter companies
     """
 
-    ALLOWED_MONTHS = {1, 3, 6, 9, 12}
     queryset = Price.objects.all()
     CACHE_TTL_SECONDS = EOD_CACHE_TTL_SECONDS
     COUNTRIES_CACHE_KEY = "industry_perf:countries:v1"
-    INDUSTRY_NORMALIZATION_MAP = {
-        'information technogoy': 'Information Technology',
-        'information technology': 'Information Technology',
-        'info technology': 'Information Technology',
-    }
-
-    def _normalize_industry(self, industry_name):
-        if not industry_name:
-            return industry_name
-
-        clean = industry_name.strip()
-        mapped = self.INDUSTRY_NORMALIZATION_MAP.get(clean.lower())
-        return mapped if mapped else clean
 
     def get(self, request, format=None):
         months_raw = request.query_params.get('months', '3')
@@ -231,7 +219,7 @@ class IndustryPerformanceRanking(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if months not in self.ALLOWED_MONTHS:
+        if months not in ALLOWED_MONTHS:
             return Response(
                 {"detail": "Invalid months value. Allowed values: 1, 3, 6, 9, 12."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -243,7 +231,7 @@ class IndustryPerformanceRanking(APIView):
             f"{latest_date.isoformat() if latest_date else 'none'}"
         )
         cached_payload = cache.get(cache_key)
-        if cached_payload is not None:
+        if cached_payload and cached_payload.get("rankings"):
             return Response(cached_payload)
 
         available_countries = cache.get(self.COUNTRIES_CACHE_KEY)
@@ -271,7 +259,6 @@ class IndustryPerformanceRanking(APIView):
                 'rankings': [],
                 'available_countries': available_countries,
             }
-            cache.set(cache_key, payload, self.CACHE_TTL_SECONDS)
             return Response(payload)
 
         lookback_date = latest_date - timedelta(days=30 * months)
@@ -280,77 +267,14 @@ class IndustryPerformanceRanking(APIView):
         if country:
             company_queryset = company_queryset.filter(country=country)
 
-        # Anchor the query on the small, already-filtered company table. The
-        # (ticker, -date) price index makes both scalar subqueries index seeks,
-        # avoiding two DISTINCT ON scans and the large ticker IN clauses that
-        # used to dominate the cold response time on PostgreSQL.
-        latest_close_subquery = Price.objects.filter(
-            ticker=OuterRef('ticker'),
-        ).order_by('-date').values('close')[:1]
-        past_close_subquery = Price.objects.filter(
-            ticker=OuterRef('ticker'),
-            date__lte=lookback_date,
-        ).order_by('-date').values('close')[:1]
+        payload = ranking_payload(
+            price_pairs(company_queryset, lookback_date), months, country,
+            latest_date, lookback_date, available_countries,
+        )
 
-        latest_with_past_prices = company_queryset.annotate(
-            latest_close=Subquery(latest_close_subquery),
-            past_close=Subquery(past_close_subquery),
-        ).values('ticker', 'industry', 'latest_close', 'past_close')
-
-        performance_by_industry = {}
-        for item in latest_with_past_prices:
-            industry = self._normalize_industry(item.get('industry'))
-            latest_close = item.get('latest_close')
-            past_close = item.get('past_close')
-
-            if not industry or latest_close is None or past_close in (None, 0):
-                continue
-
-            return_pct = ((latest_close - past_close) / past_close) * 100
-
-            if industry not in performance_by_industry:
-                performance_by_industry[industry] = {
-                    'industry': industry,
-                    'avg_return_pct': 0.0,
-                    'company_count': 0,
-                    '_sum_return_pct': 0.0,
-                }
-
-            performance_by_industry[industry]['company_count'] += 1
-            performance_by_industry[industry]['_sum_return_pct'] += return_pct
-
-        rankings = []
-        for row in performance_by_industry.values():
-            count = row['company_count']
-            if count == 0:
-                continue
-            avg_return = row['_sum_return_pct'] / count
-            rankings.append(
-                {
-                    'industry': row['industry'],
-                    'avg_return_pct': round(avg_return, 2),
-                    'company_count': count,
-                }
-            )
-
-        rankings.sort(key=lambda x: x['avg_return_pct'], reverse=True)
-
-        for index, row in enumerate(rankings, start=1):
-            row['rank'] = index
-
-        top_industry = rankings[0] if rankings else None
-
-        payload = {
-            'months': months,
-            'country': country or 'All',
-            'as_of_date': latest_date,
-            'lookback_date': lookback_date,
-            'top_industry': top_industry,
-            'rankings': rankings,
-            'available_countries': available_countries,
-        }
-
-        cache.set(cache_key, payload, self.CACHE_TTL_SECONDS)
+        # Historical prices can arrive without changing the latest date.
+        if payload['rankings']:
+            cache.set(cache_key, payload, self.CACHE_TTL_SECONDS)
         return Response(payload)
 
 

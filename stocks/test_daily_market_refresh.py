@@ -9,7 +9,8 @@ class DailyRefreshTests(SimpleTestCase):
     def test_adjustments_follow_prices_before_indicators(self, command, cache):
         call_command('run_daily_market_refresh', api_token='test-token', skip_checks=True)
         self.assertEqual([c.args[0] for c in command.call_args_list],
-                         ['update_prices_eodhd', 'backfill_split_adjusted_prices', 'compute_technicals'])
+                         ['update_prices_eodhd', 'backfill_split_adjusted_prices', 'compute_technicals',
+                          'publish_market_snapshots'])
         self.assertEqual(command.call_args_list[1].kwargs['api_token'], 'test-token')
         self.assertFalse(command.call_args_list[1].kwargs['dry_run'])
         cache.clear.assert_called_once()

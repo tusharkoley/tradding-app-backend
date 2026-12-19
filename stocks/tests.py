@@ -126,19 +126,15 @@ class UpdatePricesEodhdCommandTests(TestCase):
             )
 
 
-class IndustryPerformanceRankingTests(TestCase):
+class MarketDataTestCase(TestCase):
     def setUp(self):
-        cache.clear()
-        self._create_company("AAA", "Technology")
-        self._create_company("BBB", "Technology")
-        self._create_company("CCC", "Finance", country="India")
+        from django.conf import settings
 
-        self._create_price("AAA", date(2024, 1, 1), 100)
-        self._create_price("AAA", date(2024, 4, 1), 120)
-        self._create_price("BBB", date(2024, 1, 1), 200)
-        self._create_price("BBB", date(2024, 4, 1), 220)
-        self._create_price("CCC", date(2024, 1, 1), 100)
-        self._create_price("CCC", date(2024, 4, 1), 105)
+        self.client.defaults["HTTP_ORIGIN"] = settings.STOCK_API_ALLOWED_ORIGIN
+        limiter = patch("stocks.api_security.consume_request", return_value=(True, 0))
+        limiter.start()
+        self.addCleanup(limiter.stop)
+        cache.clear()
 
     def _create_company(self, ticker, industry, country="United States"):
         return Company.objects.create(
@@ -163,6 +159,33 @@ class IndustryPerformanceRankingTests(TestCase):
             stock_splits=0,
             dividends=0,
         )
+
+
+class LatestPriceTests(MarketDataTestCase):
+    def test_latest_prices_recover_after_empty_import(self):
+        self._create_company("AAA", "Technology")
+        url = reverse("prices-latest")
+        cache.set("stocks:prices:latest:v2", [])
+        self.assertEqual(self.client.get(url).data, [])
+        self._create_price("AAA", date(2024, 4, 1), 120)
+        self.assertEqual(self.client.get(url).data[0]["ticker"], "AAA")
+        with self.assertNumQueries(0):
+            self.assertEqual(self.client.get(url).data[0]["close"], 120)
+
+
+class IndustryPerformanceRankingTests(MarketDataTestCase):
+    def setUp(self):
+        super().setUp()
+        self._create_company("AAA", "Technology")
+        self._create_company("BBB", "Technology")
+        self._create_company("CCC", "Finance", country="India")
+
+        self._create_price("AAA", date(2024, 1, 1), 100)
+        self._create_price("AAA", date(2024, 4, 1), 120)
+        self._create_price("BBB", date(2024, 1, 1), 200)
+        self._create_price("BBB", date(2024, 4, 1), 220)
+        self._create_price("CCC", date(2024, 1, 1), 100)
+        self._create_price("CCC", date(2024, 4, 1), 105)
 
     def test_ranks_industries_using_latest_and_lookback_prices(self):
         response = self.client.get(
@@ -199,6 +222,13 @@ class IndustryPerformanceRankingTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["rankings"]), 1)
         self.assertEqual(response.data["rankings"][0]["industry"], "Finance")
+
+    def test_empty_rankings_refresh_after_historical_prices_arrive(self):
+        url = reverse("industries-performance")
+        self.assertEqual(self.client.get(url, {"months": 6}).data["rankings"], [])
+        self._create_price("AAA", date(2023, 9, 1), 100)
+        response = self.client.get(url, {"months": 6})
+        self.assertEqual(response.data["rankings"][0]["industry"], "Technology")
 
     def test_cached_response_only_checks_latest_price_date(self):
         url = reverse("industries-performance")

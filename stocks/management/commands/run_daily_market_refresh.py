@@ -3,7 +3,7 @@ from django.core.management import BaseCommand, CommandError, call_command
 
 
 class Command(BaseCommand):
-    help = "Run daily market refresh: raw prices -> split-adjusted prices -> technical indicators -> cache clear"
+    help = "Run daily market refresh: raw prices -> split-adjusted prices -> technical indicators -> publish snapshots"
 
     def add_arguments(self, parser):
         parser.add_argument("--api-token", required=False, help="EODHD API token override")
@@ -76,7 +76,8 @@ class Command(BaseCommand):
             benchmark=options["benchmark"],
         )
 
-        self.stdout.write(self.style.NOTICE("Step 4/4: Clearing response cache"))
+        self.stdout.write(self.style.NOTICE("Step 4/4: Publishing market snapshots"))
+        call_command("publish_market_snapshots")
         cache.clear()
 
         self.stdout.write(self.style.SUCCESS("Daily market refresh completed"))
